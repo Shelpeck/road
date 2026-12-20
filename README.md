@@ -6,8 +6,9 @@ A small browser game made with Next.js. Oncoming cars head straight at you. Stee
 
 | Action | Keyboard | Touch |
 | --- | --- | --- |
-| Steer | ← → or A D | Drag on the road, or use ◀ ▶ |
-| Backflip | Space, ↑ or W | FLIP button |
+| Steer left / right | ← → or A D | Drag on the road, or use ◀ ▶ |
+| Drive forward / back | ↑ ↓ or W S | Drag on the road |
+| Backflip | Space, or double-tap ↑ or W | FLIP button, or double-tap the road |
 | Pause | P or Esc | ❚❚ |
 | Start / retry | Enter | Buttons |
 

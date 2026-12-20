@@ -13,8 +13,12 @@ const laneX = (i: number) => ROAD_L + LANE_W * (i + 0.5);
 
 const PLAYER_W = 40;
 const PLAYER_H = 72;
-const PLAYER_Y = H - 130;
+const PLAYER_Y = H - 130; // start position, and the point the camera zooms around
+const MIN_Y = 220; // how far up the road you can drive
+const MAX_Y = H - 48; // how far back you can drop
 const STEER_SPEED = 400; // px/s sideways
+const DRIVE_SPEED = 300; // px/s forward / back
+const DOUBLE_TAP_MS = 300; // two presses of a flip key within this = backflip
 const FLIP_TIME = 0.85; // seconds in the air
 const MAX_CHARGES = 3;
 const START_CHARGES = 1;
@@ -139,6 +143,8 @@ export class Engine {
   // rendering smoothness: previous-step values + how far we are into the next step
   private prevScroll = 0;
   private prevPx = laneX(1);
+  private carY = PLAYER_Y;
+  private prevCarY = PLAYER_Y;
   private prevFlipT = -1;
   private alpha = 1;
 
@@ -149,6 +155,9 @@ export class Engine {
   private keys = new Set<string>();
   private steerBtn = 0; // -1, 0, 1 from on-screen buttons
   private pointerX: number | null = null;
+  private pointerY = 0;
+  private lastTap = -1e9; // time of the last flip-key press (keyboard) for double-tap
+  private lastPointerTap = -1e9; // same for touch / mouse on the road
 
   // cosmetics (not part of the deterministic simulation)
   private particles: Particle[] = [];
@@ -216,6 +225,10 @@ export class Engine {
     this.shake = 0;
     this.acc = 0;
     this.prevPx = this.px;
+    this.carY = PLAYER_Y;
+    this.prevCarY = PLAYER_Y;
+    this.lastTap = -1e9;
+    this.lastPointerTap = -1e9;
     this.prevScroll = this.scroll;
     this.prevFlipT = -1;
     this.keys.clear();
@@ -239,13 +252,13 @@ export class Engine {
   flip() {
     if (this.phase !== "playing" || this.flipT >= 0) return;
     if (this.charges <= 0) {
-      this.texts.push({ text: "NO FLIP", x: this.px, y: PLAYER_Y - 60, life: 0.8, color: "#ff8fa3" });
+      this.texts.push({ text: "NO FLIP", x: this.px, y: this.carY - 60, life: 0.8, color: "#ff8fa3" });
       return;
     }
     this.charges--;
     this.flips++;
     this.flipT = 0;
-    this.texts.push({ text: "BACKFLIP!", x: this.px, y: PLAYER_Y - 70, life: 1, color: "#7df9ff" });
+    this.texts.push({ text: "BACKFLIP!", x: this.px, y: this.carY - 70, life: 1, color: "#7df9ff" });
   }
 
   setSteer(dir: number) {
@@ -263,7 +276,17 @@ export class Engine {
     if ([" ", "arrowup", "arrowleft", "arrowright", "arrowdown"].includes(k)) e.preventDefault();
     if (e.repeat) return;
     this.keys.add(k);
-    if (k === " " || k === "arrowup" || k === "w") this.flip();
+    // Space backflips at once. ↑ / W also drive forward, so they need a double-tap.
+    if (k === " ") this.flip();
+    else if (k === "arrowup" || k === "w") {
+      const now = performance.now();
+      if (now - this.lastTap < DOUBLE_TAP_MS) {
+        this.flip();
+        this.lastTap = -1e9;
+      } else {
+        this.lastTap = now;
+      }
+    }
     if (k === "p" || k === "escape") this.togglePause();
   };
   private onKeyUp = (e: KeyboardEvent) => {
@@ -276,14 +299,27 @@ export class Engine {
   private onVisibility = () => {
     if (document.hidden) this.pause();
   };
-  private toLogicalX(clientX: number) {
+  /** Screen point -> road coordinates, undoing the camera zoom. */
+  private toWorld(clientX: number, clientY: number) {
     const r = this.canvas.getBoundingClientRect();
+    const z = this.zoom();
     const sx = ((clientX - r.left) / r.width) * W;
-    return W / 2 + (sx - W / 2) / this.zoom();
+    const sy = ((clientY - r.top) / r.height) * H;
+    return { x: W / 2 + (sx - W / 2) / z, y: PLAYER_Y + (sy - PLAYER_Y) / z };
   }
   private onPointer = (e: PointerEvent) => {
     if (this.phase !== "playing") return;
-    this.pointerX = this.toLogicalX(e.clientX);
+    // double-tap the road to backflip
+    const now = performance.now();
+    if (now - this.lastPointerTap < DOUBLE_TAP_MS) {
+      this.flip();
+      this.lastPointerTap = -1e9;
+    } else {
+      this.lastPointerTap = now;
+    }
+    const p = this.toWorld(e.clientX, e.clientY);
+    this.pointerX = p.x;
+    this.pointerY = p.y;
     try {
       this.canvas.setPointerCapture(e.pointerId);
     } catch {
@@ -291,7 +327,10 @@ export class Engine {
     }
   };
   private onPointerMove = (e: PointerEvent) => {
-    if (this.pointerX !== null) this.pointerX = this.toLogicalX(e.clientX);
+    if (this.pointerX === null) return;
+    const p = this.toWorld(e.clientX, e.clientY);
+    this.pointerX = p.x;
+    this.pointerY = p.y;
   };
   private onPointerUp = () => {
     this.pointerX = null;
@@ -339,6 +378,7 @@ export class Engine {
   private step(dt: number) {
     this.prevScroll = this.scroll;
     this.prevPx = this.px;
+    this.prevCarY = this.carY;
     this.prevFlipT = this.flipT;
     for (const c of this.cars) c.py = c.y;
     for (const p of this.pickups) p.py = p.y;
@@ -376,31 +416,37 @@ export class Engine {
     for (const p of this.pickups) p.y += this.speed * dt;
     this.pickups = this.pickups.filter((p) => p.y < H + 40 && !p.taken);
 
-    // --- player steering
+    // --- player steering (left/right) and driving (forward/back)
     let dir = this.steerBtn;
     if (this.keys.has("arrowleft") || this.keys.has("a")) dir -= 1;
     if (this.keys.has("arrowright") || this.keys.has("d")) dir += 1;
-    if (this.pointerX !== null && dir === 0) {
-      const d = this.pointerX - this.px;
-      const move = Math.sign(d) * Math.min(Math.abs(d), STEER_SPEED * 1.3 * dt);
-      this.px += move;
+    let vdir = 0;
+    if (this.keys.has("arrowup") || this.keys.has("w")) vdir -= 1;
+    if (this.keys.has("arrowdown") || this.keys.has("s")) vdir += 1;
+    const toward = (from: number, to: number, max: number) => from + Math.sign(to - from) * Math.min(Math.abs(to - from), max);
+    if (this.pointerX !== null && dir === 0 && vdir === 0) {
+      // touch / mouse drag: the car follows your finger
+      this.px = toward(this.px, this.pointerX, STEER_SPEED * 1.3 * dt);
+      this.carY = toward(this.carY, this.pointerY, DRIVE_SPEED * 1.3 * dt);
     } else {
       this.px += Math.sign(dir) * STEER_SPEED * dt;
+      this.carY += Math.sign(vdir) * DRIVE_SPEED * dt;
     }
     this.px = Math.max(ROAD_L + PLAYER_W / 2 + 4, Math.min(ROAD_R - PLAYER_W / 2 - 4, this.px));
+    this.carY = Math.max(MIN_Y, Math.min(MAX_Y, this.carY));
 
     // --- flip
     if (this.flipT >= 0) {
       this.flipT += dt / FLIP_TIME;
       if (this.flipT >= 1) {
         this.flipT = -1;
-        this.burst(this.px, PLAYER_Y + PLAYER_H / 2, 14, ["#cfd8dc", "#90a4ae"], 140);
+        this.burst(this.px, this.carY + PLAYER_H / 2, 14, ["#cfd8dc", "#90a4ae"], 140);
       }
     }
 
     // --- pickups
     for (const p of this.pickups) {
-      if (Math.abs(p.x - this.px) < PLAYER_W / 2 + 12 && Math.abs(p.y - PLAYER_Y) < PLAYER_H / 2 + 16) {
+      if (Math.abs(p.x - this.px) < PLAYER_W / 2 + 12 && Math.abs(p.y - this.carY) < PLAYER_H / 2 + 16) {
         p.taken = true;
         this.bars++;
         if (this.charges < MAX_CHARGES) {
@@ -418,7 +464,7 @@ export class Engine {
       for (const c of this.cars) {
         if (
           Math.abs(c.x - this.px) < (c.w + PLAYER_W) / 2 - 2 &&
-          Math.abs(c.y - PLAYER_Y) < (c.h + PLAYER_H) / 2 - 8
+          Math.abs(c.y - this.carY) < (c.h + PLAYER_H) / 2 - 8
         ) {
           this.crash();
           return;
@@ -468,7 +514,7 @@ export class Engine {
   }
 
   private crash() {
-    this.burst(this.px, PLAYER_Y, 60, ["#ff7b00", "#ffb703", "#ff4d6d", "#555", "#999"], 380);
+    this.burst(this.px, this.carY, 60, ["#ff7b00", "#ffb703", "#ff4d6d", "#555", "#999"], 380);
     this.shake = this.comfort ? 0 : 0.45;
     this.crashTimer = 1.0;
     this.setPhase("crashing");
@@ -524,7 +570,7 @@ export class Engine {
     if (this.phase === "playing" && this.flipT >= 0 && !this.comfort && Math.random() < 0.6) {
       this.particles.push({
         x: this.px + (Math.random() - 0.5) * 30,
-        y: PLAYER_Y + 30,
+        y: this.carY + 30,
         vx: (Math.random() - 0.5) * 40,
         vy: 80 + Math.random() * 60,
         life: 0.4,
@@ -551,6 +597,7 @@ export class Engine {
     const lerp = (p: number, c: number) => p + (c - p) * a;
     const scroll = lerp(this.prevScroll, this.scroll);
     const px = lerp(this.prevPx, this.px);
+    const carY = lerp(this.prevCarY, this.carY);
     const flipT = this.flipT >= 0 && this.prevFlipT >= 0 ? lerp(this.prevFlipT, this.flipT) : this.flipT;
     const z = this.zoom();
 
@@ -582,7 +629,7 @@ export class Engine {
       drawCarTop(g, c.x, y, c.w, c.h, c.color, false, c.kind);
     }
     // player
-    if (this.phase !== "crashing" && this.phase !== "over") this.drawPlayer(g, px, flipT);
+    if (this.phase !== "crashing" && this.phase !== "over") this.drawPlayer(g, px, carY, flipT);
 
     // particles
     for (const p of this.particles) {
@@ -747,8 +794,7 @@ export class Engine {
     g.fill();
   }
 
-  private drawPlayer(g: CanvasRenderingContext2D, x: number, flipT: number) {
-    const y = PLAYER_Y;
+  private drawPlayer(g: CanvasRenderingContext2D, x: number, y: number, flipT: number) {
     if (flipT < 0) {
       this.drawShadow(g, x, y, PLAYER_W, PLAYER_H, 1);
       drawPlayerCar(g, x, y);

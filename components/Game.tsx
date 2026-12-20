@@ -123,10 +123,10 @@ export default function Game({ font }: { font: string }) {
             <ComfortToggle on={comfort} onChange={toggleComfort} />
             <ul className="help">
               <li>
-                <b>← →</b> or <b>A D</b> steer · drag on touch
+                <b>← → ↑ ↓</b> or <b>W A S D</b> drive · drag on touch
               </li>
               <li>
-                <b>Space</b> / <b>↑</b> backflip (needs a charge)
+                <b>Space</b> or double-tap <b>↑</b> / <b>W</b> to backflip (needs a charge)
               </li>
               <li>Grab yellow energy bars to refill flips (max 3)</li>
               <li>
