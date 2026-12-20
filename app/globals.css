@@ -1,0 +1,248 @@
+:root {
+  --bg: #0e141b;
+  --panel: rgba(12, 18, 26, 0.86);
+  --ink: #f2f6fa;
+  --muted: #9fb3c8;
+  --accent: #ffe14d;
+  --cyan: #7df9ff;
+  --font-display: "Russo One";
+  --font-body: "Inter";
+}
+
+* {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body), system-ui, sans-serif;
+  overscroll-behavior: none;
+}
+
+main {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+}
+
+.shell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+/* 420x720 world, scaled to fit the viewport */
+.stage {
+  position: relative;
+  aspect-ratio: 420 / 720;
+  height: min(92dvh, 900px);
+  max-width: 100%;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.screen {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: none;
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  background: linear-gradient(180deg, rgba(8, 12, 18, 0.55), rgba(8, 12, 18, 0.88));
+  text-align: center;
+}
+
+.title {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 400;
+  font-size: clamp(40px, 9vh, 64px);
+  line-height: 0.95;
+  margin: 0;
+  color: var(--ink);
+  text-shadow: 0 4px 0 #000, 0 0 24px rgba(125, 249, 255, 0.45);
+}
+.title.small {
+  font-size: clamp(32px, 6vh, 46px);
+}
+
+.tag {
+  margin: 0;
+  color: var(--muted);
+  font-size: 16px;
+  max-width: 30ch;
+}
+
+.score {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-size: clamp(48px, 10vh, 72px);
+  color: var(--accent);
+  line-height: 1;
+}
+
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.stats span {
+  background: rgba(255, 255, 255, 0.07);
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.btn {
+  font: inherit;
+  font-weight: 600;
+  font-size: 16px;
+  min-height: 44px;
+  min-width: 210px;
+  padding: 10px 18px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+  cursor: pointer;
+}
+.btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.btn:focus-visible,
+input:focus-visible,
+.padbtn:focus-visible {
+  outline: 3px solid var(--cyan);
+  outline-offset: 2px;
+}
+.btn.primary {
+  background: var(--accent);
+  color: #111;
+  border-color: transparent;
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 400;
+  letter-spacing: 0.5px;
+}
+.btn.primary:hover {
+  background: #fff07a;
+}
+.btn.ghost {
+  background: transparent;
+}
+.btn.icon {
+  min-width: 44px;
+  padding: 0;
+  font-size: 20px;
+}
+
+.seed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.seed label {
+  font-size: 13px;
+  color: var(--muted);
+}
+.seed .row {
+  display: flex;
+  gap: 6px;
+}
+.seed input {
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 1px;
+  text-align: center;
+  width: 160px;
+  min-height: 44px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--ink);
+  padding: 0 10px;
+}
+.seed.compact {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.help {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+.help b {
+  color: var(--ink);
+}
+
+/* touch controls */
+.pad {
+  display: none;
+  gap: 10px;
+  width: min(100%, 440px);
+}
+@media (pointer: coarse) {
+  .pad {
+    display: grid;
+    grid-template-columns: 1fr 1.4fr 1fr 56px;
+  }
+  .stage {
+    height: min(78dvh, 900px);
+  }
+}
+.padbtn {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-size: 22px;
+  min-height: 64px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.padbtn:active {
+  background: rgba(255, 255, 255, 0.2);
+}
+.padbtn.flip {
+  background: var(--accent);
+  color: #111;
+}
+.padbtn.pause {
+  font-size: 16px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
