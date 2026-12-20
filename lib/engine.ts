@@ -20,12 +20,29 @@ const MAX_CHARGES = 3;
 const START_CHARGES = 1;
 const STEP = 1 / 120; // fixed simulation step -> identical runs for identical seeds
 
+// Speed rises in tiers: every 20 s it eases up over 3 s, then holds steady,
+// so your eyes get time to settle. Tier 0 = 240 px/s ... tier 6 = 720 px/s.
+const BASE_SPEED = 240;
+const TIER_STEP = 80;
+const TIER_EVERY = 20;
+const TIER_RAMP = 3;
+const MAX_TIER = 6;
+const ease = (x: number) => x * x * (3 - 2 * x);
+export function speedAt(t: number): number {
+  const k = Math.min(MAX_TIER, Math.floor(t / TIER_EVERY));
+  if (k === 0) return BASE_SPEED;
+  const into = t - k * TIER_EVERY;
+  const f = into < TIER_RAMP ? ease(into / TIER_RAMP) : 1;
+  return BASE_SPEED + TIER_STEP * (k - 1 + f);
+}
+
 type CarKind = "sedan" | "truck" | "sport";
 interface Car {
   x: number;
   y: number;
   w: number;
   h: number;
+  py: number; // y at the previous simulation step (for smooth rendering)
   lane: number;
   speed: number; // own speed toward the player, on top of road scroll
   color: string;
@@ -34,6 +51,7 @@ interface Car {
 interface Pickup {
   x: number;
   y: number;
+  py: number;
   taken: boolean;
 }
 interface Particle {
@@ -116,6 +134,16 @@ export class Engine {
   private bars = 0;
   private best = 0;
   private crashTimer = 0;
+  private tier = 0;
+
+  // rendering smoothness: previous-step values + how far we are into the next step
+  private prevScroll = 0;
+  private prevPx = laneX(1);
+  private prevFlipT = -1;
+  private alpha = 1;
+
+  // comfort mode: calmer visuals, same gameplay
+  private comfort = false;
 
   // input
   private keys = new Set<string>();
@@ -126,7 +154,6 @@ export class Engine {
   private particles: Particle[] = [];
   private texts: FloatText[] = [];
   private shake = 0;
-  private nextMilestone = 30;
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -172,7 +199,8 @@ export class Engine {
     this.trafficRng = new Rng(h);
     this.pickupRng = new Rng(h ^ 0x9e3779b9);
     this.t = 0;
-    this.speed = 240;
+    this.speed = speedAt(0);
+    this.tier = 0;
     this.cars = [];
     this.pickups = [];
     this.nextWave = 1.2;
@@ -186,8 +214,10 @@ export class Engine {
     this.particles = [];
     this.texts = [];
     this.shake = 0;
-    this.nextMilestone = 30;
     this.acc = 0;
+    this.prevPx = this.px;
+    this.prevScroll = this.scroll;
+    this.prevFlipT = -1;
     this.keys.clear();
     this.setPhase("playing");
   }
@@ -222,6 +252,11 @@ export class Engine {
     this.steerBtn = dir;
   }
 
+  /** Comfort mode: no screen shake, fixed camera, softer stripes and lights. Gameplay is identical. */
+  setComfort(on: boolean) {
+    this.comfort = on;
+  }
+
   // ------------------------------------------------------------------ input
   private onKeyDown = (e: KeyboardEvent) => {
     const k = e.key.toLowerCase();
@@ -243,7 +278,8 @@ export class Engine {
   };
   private toLogicalX(clientX: number) {
     const r = this.canvas.getBoundingClientRect();
-    return ((clientX - r.left) / r.width) * W;
+    const sx = ((clientX - r.left) / r.width) * W;
+    return W / 2 + (sx - W / 2) / this.zoom();
   }
   private onPointer = (e: PointerEvent) => {
     if (this.phase !== "playing") return;
@@ -278,6 +314,7 @@ export class Engine {
     const dt = Math.min(0.1, (now - (this.last || now)) / 1000);
     this.last = now;
 
+    if (this.phase !== "paused") this.alpha = 1; // keep the blend while paused so nothing jumps
     if (this.phase === "playing") {
       this.acc += dt;
       while (this.acc >= STEP) {
@@ -285,6 +322,9 @@ export class Engine {
         this.acc -= STEP;
         if (this.phase !== "playing") break;
       }
+      // Draw positions blended between the last two steps, so motion is smooth
+      // on any refresh rate instead of stalling/jumping when frame times drift.
+      if (this.phase === "playing") this.alpha = Math.min(1, this.acc / STEP);
     } else if (this.phase === "menu") {
       this.scroll += 120 * dt;
     } else if (this.phase === "crashing") {
@@ -297,9 +337,15 @@ export class Engine {
 
   // One fixed simulation step. Traffic depends only on the seed and time.
   private step(dt: number) {
+    this.prevScroll = this.scroll;
+    this.prevPx = this.px;
+    this.prevFlipT = this.flipT;
+    for (const c of this.cars) c.py = c.y;
+    for (const p of this.pickups) p.py = p.y;
+
     this.t += dt;
     const diff = Math.min(1, this.t / 90);
-    this.speed = 240 + Math.min(this.t, 120) * 4;
+    this.speed = speedAt(this.t);
     this.scroll += this.speed * dt;
 
     // --- spawn traffic waves
@@ -311,7 +357,7 @@ export class Engine {
     // --- spawn energy bars
     if (this.t >= this.nextPickup) {
       const lane = this.pickupRng.int(0, LANES - 1);
-      this.pickups.push({ x: laneX(lane), y: -30, taken: false });
+      this.pickups.push({ x: laneX(lane), y: -170, py: -170, taken: false });
       this.nextPickup = this.t + this.pickupRng.range(4.5, 8);
     }
 
@@ -380,10 +426,17 @@ export class Engine {
       }
     }
 
-    // --- milestones
-    if (this.t >= this.nextMilestone) {
-      this.texts.push({ text: `${this.nextMilestone}s — FASTER!`, x: W / 2, y: H / 2 - 120, life: 1.4, color: "#ffffff" });
-      this.nextMilestone += 30;
+    // --- speed tiers
+    const k = Math.min(MAX_TIER, Math.floor(this.t / TIER_EVERY));
+    if (k > this.tier) {
+      this.tier = k;
+      this.texts.push({
+        text: k === MAX_TIER ? "TOP SPEED" : `SPEED ${k + 1}`,
+        x: W / 2,
+        y: H / 2 - 120,
+        life: 1.4,
+        color: "#ffffff",
+      });
     }
   }
 
@@ -406,15 +459,17 @@ export class Engine {
       const h = kind === "truck" ? 110 : kind === "sport" ? 68 : 74;
       const speed = r.range(40, 140) * (1 + diff * 0.6) * (kind === "sport" ? 1.5 : kind === "truck" ? 0.7 : 1);
       const color = kind === "truck" ? r.pick(["#5c6b7a", "#d9822b", "#2b6cb0"]) : r.pick(CAR_COLORS);
-      const y = -h / 2 - r.range(0, 140);
+      // Spawn well above the view; the lead grows with speed so warning time stays useful.
+      const lead = 150 + this.speed * 0.35;
+      const y = -h / 2 - lead - r.range(0, 140);
       const jitter = r.range(-6, 6); // no perfectly safe spot on the lane lines
-      this.cars.push({ x: laneX(lane) + jitter, y, w, h, lane, speed, color, kind });
+      this.cars.push({ x: laneX(lane) + jitter, y, py: y, w, h, lane, speed, color, kind });
     }
   }
 
   private crash() {
     this.burst(this.px, PLAYER_Y, 60, ["#ff7b00", "#ffb703", "#ff4d6d", "#555", "#999"], 380);
-    this.shake = 0.45;
+    this.shake = this.comfort ? 0 : 0.45;
     this.crashTimer = 1.0;
     this.setPhase("crashing");
   }
@@ -432,6 +487,7 @@ export class Engine {
 
   // ------------------------------------------------------------- cosmetics
   private burst(x: number, y: number, n: number, colors: string[], power: number) {
+    if (this.comfort) n = Math.ceil(n / 2);
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
       const s = power * (0.3 + Math.random() * 0.7);
@@ -465,7 +521,7 @@ export class Engine {
     this.texts = this.texts.filter((t) => t.life > 0);
     this.shake = Math.max(0, this.shake - dt);
     // exhaust sparkle while flipping
-    if (this.phase === "playing" && this.flipT >= 0 && Math.random() < 0.6) {
+    if (this.phase === "playing" && this.flipT >= 0 && !this.comfort && Math.random() < 0.6) {
       this.particles.push({
         x: this.px + (Math.random() - 0.5) * 30,
         y: PLAYER_Y + 30,
@@ -480,25 +536,53 @@ export class Engine {
   }
 
   // ---------------------------------------------------------------- render
+  private speedFrac() {
+    return Math.max(0, Math.min(1, (this.speed - BASE_SPEED) / (TIER_STEP * MAX_TIER)));
+  }
+
+  /** Camera zoom: pulls back as speed rises so you see further ahead. Fixed in comfort mode. */
+  private zoom() {
+    return this.comfort ? 0.84 : 1 - 0.16 * this.speedFrac();
+  }
+
   private render() {
     const g = this.ctx;
+    const a = this.alpha;
+    const lerp = (p: number, c: number) => p + (c - p) * a;
+    const scroll = lerp(this.prevScroll, this.scroll);
+    const px = lerp(this.prevPx, this.px);
+    const flipT = this.flipT >= 0 && this.prevFlipT >= 0 ? lerp(this.prevFlipT, this.flipT) : this.flipT;
+    const z = this.zoom();
+
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    if (this.shake > 0) {
+    g.save();
+    if (this.shake > 0 && !this.comfort) {
       const m = this.shake * 18;
       g.translate((Math.random() - 0.5) * m, (Math.random() - 0.5) * m);
     }
-    this.drawWorld(g);
+    // camera: zoom around the player's spot near the bottom of the screen
+    g.translate(W / 2, PLAYER_Y);
+    g.scale(z, z);
+    g.translate(-W / 2, -PLAYER_Y);
+    const view = {
+      top: PLAYER_Y - PLAYER_Y / z - 20,
+      bottom: PLAYER_Y + (H - PLAYER_Y) / z + 20,
+      left: W / 2 - W / 2 / z - 20,
+      right: W / 2 + W / 2 / z + 20,
+    };
+    this.drawWorld(g, scroll, view);
 
     // pickups (under cars)
-    for (const p of this.pickups) this.drawBar(g, p.x, p.y);
+    for (const p of this.pickups) this.drawBar(g, p.x, lerp(p.py, p.y));
     // traffic
-    for (const c of this.cars) this.drawHeadlightCone(g, c);
+    for (const c of this.cars) this.drawHeadlightCone(g, c.x, lerp(c.py, c.y), c.w, c.h);
     for (const c of this.cars) {
-      this.drawShadow(g, c.x, c.y, c.w, c.h, 1);
-      drawCarTop(g, c.x, c.y, c.w, c.h, c.color, false, c.kind);
+      const y = lerp(c.py, c.y);
+      this.drawShadow(g, c.x, y, c.w, c.h, 1);
+      drawCarTop(g, c.x, y, c.w, c.h, c.color, false, c.kind);
     }
     // player
-    if (this.phase !== "crashing" && this.phase !== "over") this.drawPlayer(g);
+    if (this.phase !== "crashing" && this.phase !== "over") this.drawPlayer(g, px, flipT);
 
     // particles
     for (const p of this.particles) {
@@ -520,67 +604,110 @@ export class Engine {
       g.fillText(t.text, t.x, t.y);
     }
     g.globalAlpha = 1;
+    g.restore();
 
+    if (this.phase === "playing" || this.phase === "paused") this.drawWarnings(g, z, lerp);
     if (this.phase !== "menu") this.drawHud(g);
   }
 
-  private drawWorld(g: CanvasRenderingContext2D) {
+  /** Red arrows under the HUD for cars about to come into view. */
+  private drawWarnings(g: CanvasRenderingContext2D, z: number, lerp: (p: number, c: number) => number) {
+    const edge = 50; // just below the HUD bar
+    const range = 320; // start warning this many screen px before the car shows
+    for (const c of this.cars) {
+      const y = lerp(c.py, c.y);
+      const bottom = PLAYER_Y + (y + c.h / 2 - PLAYER_Y) * z; // car's front edge on screen
+      if (bottom >= edge || bottom < edge - range) continue;
+      const k = 1 - (edge - bottom) / range; // 0 = far, 1 = about to appear
+      const sx = W / 2 + (c.x - W / 2) * z;
+      const s = 7 + 5 * k;
+      g.globalAlpha = 0.25 + 0.75 * k;
+      g.fillStyle = "#ff4d6d";
+      g.beginPath();
+      g.moveTo(sx - s, edge + 6);
+      g.lineTo(sx + s, edge + 6);
+      g.lineTo(sx, edge + 6 + s * 1.1);
+      g.closePath();
+      g.fill();
+    }
+    g.globalAlpha = 1;
+  }
+
+  private drawWorld(
+    g: CanvasRenderingContext2D,
+    scroll: number,
+    v: { top: number; bottom: number; left: number; right: number },
+  ) {
+    const f = this.speedFrac();
+    const calm = this.comfort;
+    // first y >= view top for a pattern with this period and offset
+    const from = (period: number, off: number) => Math.floor((v.top - off) / period) * period + off;
+
     // roadside
     g.fillStyle = "#16202c";
-    g.fillRect(-20, -20, W + 40, H + 40);
-    // roadside texture stripes
-    const off = this.scroll % 60;
-    g.fillStyle = "#1b2734";
-    for (let y = -60 + off; y < H + 60; y += 60) {
-      g.fillRect(0, y, ROAD_L - 6, 26);
-      g.fillRect(ROAD_R + 6, y + 30, W - ROAD_R, 26);
+    g.fillRect(v.left, v.top, v.right - v.left, v.bottom - v.top);
+    // Roadside stripes fade out with speed: fast stripes in the corner of your
+    // eye are a main trigger of "I'm moving" unease. Off in comfort mode.
+    const stripeA = calm ? 0 : 1 - 0.8 * f;
+    if (stripeA > 0.02) {
+      g.globalAlpha = stripeA;
+      g.fillStyle = "#1b2734";
+      for (let y = from(60, scroll % 60); y < v.bottom; y += 60) {
+        g.fillRect(v.left, y, ROAD_L - 6 - v.left, 26);
+        g.fillRect(ROAD_R + 6, y + 30, v.right - ROAD_R - 6, 26);
+      }
+      g.globalAlpha = 1;
     }
-    // road
+
+    // road + edge lines
     g.fillStyle = "#2b2f38";
-    g.fillRect(ROAD_L, -20, ROAD_R - ROAD_L, H + 40);
-    // edge lines
-    g.fillStyle = "#ffcc33";
-    g.fillRect(ROAD_L + 4, -20, 4, H + 40);
-    g.fillRect(ROAD_R - 8, -20, 4, H + 40);
-    // lane dashes
-    g.fillStyle = "rgba(240,240,240,.75)";
-    const dOff = this.scroll % 80;
+    g.fillRect(ROAD_L, v.top, ROAD_R - ROAD_L, v.bottom - v.top);
+    g.fillStyle = calm ? "rgba(255,204,51,.6)" : "#ffcc33";
+    g.fillRect(ROAD_L + 4, v.top, 4, v.bottom - v.top);
+    g.fillRect(ROAD_R - 8, v.top, 4, v.bottom - v.top);
+
+    // Lane dashes: dimmer and longer as speed rises, so they blur into soft
+    // streaks instead of flickering past.
+    const dashA = calm ? 0.28 : 0.75 - 0.42 * f;
+    const dashLen = calm ? 62 : 40 + 32 * f;
+    g.fillStyle = `rgba(240,240,240,${dashA})`;
     for (let i = 1; i < LANES; i++) {
       const x = ROAD_L + LANE_W * i - 2;
-      for (let y = -80 + dOff; y < H + 80; y += 80) g.fillRect(x, y, 4, 40);
+      for (let y = from(80, scroll % 80) - 80; y < v.bottom; y += 80) g.fillRect(x, y, 4, dashLen);
     }
+
     // street lamps
-    const lOff = this.scroll % 220;
-    for (let y = -220 + lOff; y < H + 220; y += 220) {
-      for (const side of [0, 1]) {
-        const x = side ? ROAD_R + 22 : ROAD_L - 22;
-        const yy = y + side * 110;
-        const grad = g.createRadialGradient(x, yy, 0, x, yy, 70);
-        grad.addColorStop(0, "rgba(255,214,140,.22)");
+    const glow = 0.22 * (calm ? 0.5 : 1 - 0.4 * f);
+    for (const side of [0, 1]) {
+      const x = side ? ROAD_R + 22 : ROAD_L - 22;
+      for (let y = from(220, (scroll + side * 110) % 220) - 220; y < v.bottom + 80; y += 220) {
+        const grad = g.createRadialGradient(x, y, 0, x, y, 70);
+        grad.addColorStop(0, `rgba(255,214,140,${glow})`);
         grad.addColorStop(1, "rgba(255,214,140,0)");
         g.fillStyle = grad;
-        g.fillRect(x - 70, yy - 70, 140, 140);
+        g.fillRect(x - 70, y - 70, 140, 140);
         g.fillStyle = "#3a4656";
-        g.fillRect(x - 3, yy - 3, 6, 6);
+        g.fillRect(x - 3, y - 3, 6, 6);
         g.fillStyle = "#ffe0a3";
         g.beginPath();
-        g.arc(x + (side ? -10 : 10), yy, 3.5, 0, Math.PI * 2);
+        g.arc(x + (side ? -10 : 10), y, 3.5, 0, Math.PI * 2);
         g.fill();
       }
     }
   }
 
-  private drawHeadlightCone(g: CanvasRenderingContext2D, c: Car) {
-    const y0 = c.y + c.h / 2;
+  private drawHeadlightCone(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
+    const y0 = y + h / 2;
+    const a = this.comfort ? 0.16 : 0.28;
     const grad = g.createLinearGradient(0, y0, 0, y0 + 150);
-    grad.addColorStop(0, "rgba(255,240,180,.28)");
+    grad.addColorStop(0, `rgba(255,240,180,${a})`);
     grad.addColorStop(1, "rgba(255,240,180,0)");
     g.fillStyle = grad;
     g.beginPath();
-    g.moveTo(c.x - c.w / 2 + 4, y0);
-    g.lineTo(c.x + c.w / 2 - 4, y0);
-    g.lineTo(c.x + c.w / 2 + 26, y0 + 150);
-    g.lineTo(c.x - c.w / 2 - 26, y0 + 150);
+    g.moveTo(x - w / 2 + 4, y0);
+    g.lineTo(x + w / 2 - 4, y0);
+    g.lineTo(x + w / 2 + 26, y0 + 150);
+    g.lineTo(x - w / 2 - 26, y0 + 150);
     g.closePath();
     g.fill();
   }
@@ -593,7 +720,7 @@ export class Engine {
   }
 
   private drawBar(g: CanvasRenderingContext2D, x: number, y: number) {
-    const pulse = 0.6 + 0.4 * Math.sin(performance.now() / 150);
+    const pulse = this.comfort ? 0.8 : 0.6 + 0.4 * Math.sin(performance.now() / 150);
     const grad = g.createRadialGradient(x, y, 0, x, y, 34);
     grad.addColorStop(0, `rgba(255,225,77,${0.45 * pulse})`);
     grad.addColorStop(1, "rgba(255,225,77,0)");
@@ -609,7 +736,6 @@ export class Engine {
     g.fillStyle = "#1a1a1a";
     g.fillRect(x - 5, y - 24, 10, 5);
     // lightning mark
-    g.fillStyle = "#1a1a1a";
     g.beginPath();
     g.moveTo(x + 2, y - 12);
     g.lineTo(x - 5, y + 2);
@@ -621,15 +747,14 @@ export class Engine {
     g.fill();
   }
 
-  private drawPlayer(g: CanvasRenderingContext2D) {
-    const x = this.px;
+  private drawPlayer(g: CanvasRenderingContext2D, x: number, flipT: number) {
     const y = PLAYER_Y;
-    if (this.flipT < 0) {
+    if (flipT < 0) {
       this.drawShadow(g, x, y, PLAYER_W, PLAYER_H, 1);
       drawPlayerCar(g, x, y);
       return;
     }
-    const p = this.flipT;
+    const p = flipT;
     const lift = Math.sin(p * Math.PI);
     const ang = p * Math.PI * 2;
     const sy = Math.cos(ang);
@@ -638,7 +763,7 @@ export class Engine {
     this.drawShadow(g, x, y, PLAYER_W, PLAYER_H, 1 - 0.35 * lift);
     g.globalAlpha = 1;
     // glow ring
-    g.strokeStyle = `rgba(125,249,255,${0.5 * lift})`;
+    g.strokeStyle = `rgba(125,249,255,${(this.comfort ? 0.25 : 0.5) * lift})`;
     g.lineWidth = 3;
     g.beginPath();
     g.ellipse(x, y, 40 + lift * 20, 50 + lift * 20, 0, 0, Math.PI * 2);

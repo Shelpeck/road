@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Engine, type GameResult, type Phase } from "@/lib/engine";
 import { randomSeedName } from "@/lib/rng";
 
+const COMFORT_KEY = "backflip-rush:comfort";
+
 const cleanSeed = (s: string) => s.trim().toUpperCase().slice(0, 24);
 
 export default function Game({ font }: { font: string }) {
@@ -13,6 +15,30 @@ export default function Game({ font }: { font: string }) {
   const [seed, setSeed] = useState("");
   const [result, setResult] = useState<GameResult | null>(null);
   const [copied, setCopied] = useState(false);
+  const [comfort, setComfort] = useState(false);
+
+  // Comfort mode: remembered per browser; defaults on when the OS asks for reduced motion.
+  useEffect(() => {
+    let on = false;
+    try {
+      const saved = localStorage.getItem(COMFORT_KEY);
+      on = saved === null ? window.matchMedia("(prefers-reduced-motion: reduce)").matches : saved === "1";
+    } catch {
+      /* storage unavailable */
+    }
+    setComfort(on);
+  }, []);
+  useEffect(() => {
+    engineRef.current?.setComfort(comfort);
+  }, [comfort, phase]);
+  const toggleComfort = (on: boolean) => {
+    setComfort(on);
+    try {
+      localStorage.setItem(COMFORT_KEY, on ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -94,6 +120,7 @@ export default function Game({ font }: { font: string }) {
             </h1>
             <p className="tag">Dodge oncoming traffic. Backflip over it. Survive.</p>
             <SeedForm seed={seed} setSeed={setSeed} onPlay={play} label="Start" />
+            <ComfortToggle on={comfort} onChange={toggleComfort} />
             <ul className="help">
               <li>
                 <b>← →</b> or <b>A D</b> steer · drag on touch
@@ -118,6 +145,7 @@ export default function Game({ font }: { font: string }) {
             <button className="btn" onClick={() => play(seed)}>
               Restart seed
             </button>
+            <ComfortToggle on={comfort} onChange={toggleComfort} />
           </div>
         )}
 
@@ -143,6 +171,7 @@ export default function Game({ font }: { font: string }) {
               {copied ? "Link copied" : "Copy challenge link"}
             </button>
             <SeedForm seed={seed} setSeed={setSeed} onPlay={play} label="Play seed" compact />
+            <ComfortToggle on={comfort} onChange={toggleComfort} />
           </div>
         )}
       </div>
@@ -171,6 +200,18 @@ export default function Game({ font }: { font: string }) {
         </div>
       )}
     </div>
+  );
+}
+
+function ComfortToggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <label className="comfort">
+      <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} />
+      <span>
+        Comfort mode
+        <small>Calmer visuals, no shake. Same traffic and scores.</small>
+      </span>
+    </label>
   );
 }
 
